@@ -497,6 +497,19 @@ const CommonTable = ({
     if (value === null || value === undefined || value === "") {
       return "-";
     }
+
+     if (column.label === "PR No." || column.key === "PR No.") {
+      return (
+        <Link
+          href={`/pr-details/${item.pur_req_hdr_id}`}
+          className="text-blue-600 hover:text-blue-800 hover:underline font-medium cursor-pointer transition-colors"
+          onClick={(e) => e.stopPropagation()}
+          title={`Click to view PR ${value}`}
+        >
+          {value}
+        </Link>
+      );
+    }
     if (column.key === "scheme_total_discount_amount") {
       const intValue = parseInt(value, 10);
       if (!isNaN(intValue)) {

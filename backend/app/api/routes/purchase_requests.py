@@ -1,7 +1,9 @@
-from datetime import date
-from typing import Optional
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import and_, cast, or_, String
 from sqlalchemy.orm import Session, aliased
 
@@ -11,9 +13,29 @@ from app.database import get_db
 
 router = APIRouter()
 
-REQUESTOR_IDS = (379, 489, 332, 453, 490, 473)
-SPECIAL_REQUESTOR_IDS = (489, 379, 490, 332, 645)
-VB_ADMIN_IDS = (385, 336, 653)
+
+class BuyerReassignmentInput(BaseModel):
+    buyer_id: int = Field(gt=0)
+
+
+class PurchaseRequestStatusAction(BaseModel):
+    action: str = Field(min_length=1, max_length=20)
+    pr_status_id: Optional[int] = None
+    remarks: Optional[str] = Field(default=None, max_length=1000)
+
+
+class PurchaseRequestPoLineUpdate(BaseModel):
+    line_id: int = Field(gt=0)
+    po_no: Optional[str] = Field(default=None, max_length=250)
+    po_creation_date: Optional[date] = None
+    po_rls_date: Optional[date] = None
+    po_exp_date: Optional[date] = None
+    po_action: Optional[str] = Field(default=None, max_length=100)
+    po_status: Optional[str] = Field(default=None, max_length=100)
+
+
+class PurchaseRequestPoDetailsUpdate(BaseModel):
+    lines: List[PurchaseRequestPoLineUpdate] = Field(min_length=1)
 
 
 def _full_name(first_name: Optional[str], last_name: Optional[str]) -> str:
@@ -96,9 +118,6 @@ def get_all_purchase_requests(
     )
 
     if user_role == 0 and bid == "req":
-        if current_user.id in SPECIAL_REQUESTOR_IDS:
-            query = query.filter(pr.id.in_(REQUESTOR_IDS))
-        else:
             query = query.filter(pr.id == current_user.id)
     elif user_role == 1 and bid == "apr":
         approver_requests = (
@@ -107,12 +126,8 @@ def get_all_purchase_requests(
             .subquery()
         )
         query = query.filter(pr.pur_req_hdr_id.in_(approver_requests))
-    elif current_user.id in VB_ADMIN_IDS:
-        if bid != "all":
-            query = query.filter(pr.pr_buyer == _buyer_id(bid))
     elif user_role == 2:
-        if bid != "all":
-            query = query.filter(pr.pr_buyer == _buyer_id(bid))
+        query = query.filter(pr.pr_buyer == current_user.id)
     elif user_role == 3 or current_user.department_head == 1:
         if bid != "all":
             raise HTTPException(status_code=400, detail="This role must request bid='all'")
@@ -250,9 +265,6 @@ def get_purchase_request_line_items(
     )
 
     if user_role == 0 and bid == "req":
-        if current_user.id in SPECIAL_REQUESTOR_IDS:
-            query = query.filter(pr.id.in_(REQUESTOR_IDS))
-        else:
             query = query.filter(pr.id == current_user.id)
     elif user_role == 1 and bid == "apr":
         approver_requests = (
@@ -261,9 +273,6 @@ def get_purchase_request_line_items(
             .subquery()
         )
         query = query.filter(pr.pur_req_hdr_id.in_(approver_requests))
-    elif current_user.id in VB_ADMIN_IDS:
-        if bid != "all":
-            query = query.filter(pr.pr_buyer == _buyer_id(bid))
     elif user_role == 2:
         if bid != "all":
             query = query.filter(pr.pr_buyer == _buyer_id(bid))
@@ -510,4 +519,584 @@ def get_deleted_purchase_requests(
         "recordsTotal": total_records,
         "recordsFiltered": total_records,
         "data": data,
-    } 
+    }
+
+
+@router.get("/purchase-requests/{pr_id}/details")
+def get_purchase_request_details(
+    pr_id: int,
+    current_user: models.Users = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    request = (
+        db.query(models.PurReqHdrNew)
+        .filter(
+            models.PurReqHdrNew.pur_req_hdr_id == pr_id,
+            models.PurReqHdrNew.df == 0,
+        )
+        .first()
+    )
+    if not request:
+        raise HTTPException(status_code=404, detail="Purchase request not found")
+
+    try:
+        is_admin = int(current_user.user_role) == 3
+    except (TypeError, ValueError):
+        is_admin = False
+
+    is_cc_user = str(current_user.id) == (request.cc2 or "").strip()
+    if not (
+        current_user.id == request.created_by
+        or is_cc_user
+        or current_user.id == request.pr_approver_id
+        or current_user.id == request.pr_buyer
+        or is_admin
+        or current_user.department_head == 1
+    ):
+        raise HTTPException(status_code=403, detail="Unauthorized action.")
+
+    lines = (
+        db.query(models.PurReqLine)
+        .filter(
+            models.PurReqLine.pur_req_hdr_id == pr_id,
+            models.PurReqLine.df == 0,
+        )
+        .all()
+    )
+    status_remarks = (
+        db.query(models.ApprovalStat.scm_status_rem)
+        .filter(
+            models.ApprovalStat.pur_req_hdr_id == pr_id,
+            models.ApprovalStat.flag == 0,
+        )
+        .all()
+    )
+    status_history = (
+        db.query(models.ApprovalStat)
+        .filter(models.ApprovalStat.pur_req_hdr_id == pr_id)
+        .order_by(models.ApprovalStat.stat_id.asc())
+        .all()
+    )
+    attachments = (
+        db.query(models.Attachments)
+        .filter(
+            models.Attachments.pur_req_hdr_id == pr_id,
+            models.Attachments.df == 0,
+        )
+        .all()
+    )
+
+    try:
+        cc_user_id = int(request.cc2) if request.cc2 else None
+    except (TypeError, ValueError):
+        cc_user_id = None
+
+    user_ids = {
+        user_id
+        for user_id in (
+            request.id,
+            request.pr_approver_id,
+            request.pr_buyer,
+            cc_user_id,
+            request.created_by,
+            request.updated_by,
+            *(history.created_by for history in status_history),
+        )
+        if user_id is not None
+    }
+    users = (
+        db.query(models.Users.id, models.Users.fname, models.Users.lname)
+        .filter(models.Users.id.in_(user_ids))
+        .all()
+        if user_ids
+        else []
+    )
+    user_names = {
+        user.id: _full_name(user.fname, user.lname)
+        for user in users
+    }
+    status_history_data = [
+        {
+            "stat_id": history.stat_id,
+            "approval_status_id": history.approval_status_id,
+            "pr_status_id": history.pr_status_id,
+            "appr_status_rem": history.appr_status_rem,
+            "scm_status_rem": history.scm_status_rem,
+            "created_at": history.created_at,
+            "created_by": history.created_by,
+            "created_by_name": (
+                user_names.get(history.created_by) or ""
+            ).title() or None,
+            "is_active": history.flag == 0,
+        }
+        for history in status_history
+    ]
+
+    plant_ids = {line.cm_plnt_id for line in lines if line.cm_plnt_id is not None}
+    plants = (
+        db.query(models.CmPlant.cm_plnt_id, models.CmPlant.plnt_code)
+        .filter(models.CmPlant.cm_plnt_id.in_(plant_ids))
+        .all()
+        if plant_ids
+        else []
+    )
+    plant_codes = {plant.cm_plnt_id: plant.plnt_code for plant in plants}
+
+    uom_ids = {line.cm_uom_id for line in lines if line.cm_uom_id is not None}
+    uoms = (
+        db.query(models.CmUom.cm_uom_id, models.CmUom.uom, models.CmUom.uom_text)
+        .filter(models.CmUom.cm_uom_id.in_(uom_ids))
+        .all()
+        if uom_ids
+        else []
+    )
+    uom_names = {
+        uom.cm_uom_id: f"{uom.uom}-{uom.uom_text}"
+        for uom in uoms
+    }
+
+    line_data = []
+    for line in lines:
+        line_record = {
+            column.name: getattr(line, column.name)
+            for column in models.PurReqLine.__table__.columns
+        }
+        line_record["plant_code"] = plant_codes.get(line.cm_plnt_id)
+        line_record["uom_name"] = uom_names.get(line.cm_uom_id)
+        line_data.append(line_record)
+
+    labels = {
+        "group_field": (
+            db.query(models.GroupField.descptn)
+            .filter(models.GroupField.group_field_id == request.group_field_id)
+            .scalar()
+            if request.group_field_id is not None
+            else None
+        ),
+        "sub_group_field": (
+            db.query(models.SubGroupField.descptn)
+            .filter(
+                models.SubGroupField.sub_group_field_id == request.sub_group_field_id
+            )
+            .scalar()
+            if request.sub_group_field_id is not None
+            else None
+        ),
+        "function": (
+            db.query(models.Func.descptn)
+            .filter(models.Func.function_id == request.functn)
+            .scalar()
+            if request.functn is not None
+            else None
+        ),
+        "requester": (user_names.get(request.id) or "").title() or None,
+        "approver": (user_names.get(request.pr_approver_id) or "").title() or None,
+        "buyer": (user_names.get(request.pr_buyer) or "").title() or None,
+        "cc_user": (user_names.get(cc_user_id) or "").title() or None,
+        "created_by":(user_names.get(request.created_by) or "").title() or None,
+        "updated_by": (user_names.get(request.updated_by) or "").title() or None,
+        "approval_status": (
+            db.query(models.CmApprovalStatus.apr_stat_descrip)
+            .filter(
+                models.CmApprovalStatus.approval_status_id
+                == request.approval_status_id
+            )
+            .scalar()
+            if request.approval_status_id is not None
+            else None
+        ),
+        "pr_status": (
+            db.query(models.CmPrStatus.pr_stat_descrip)
+            .filter(models.CmPrStatus.pr_status_id == request.pr_status_id)
+            .scalar()
+            if request.pr_status_id is not None
+            else None
+        ),
+    }
+
+    return {
+        "query_line": line_data,
+        "line1": [{"scm_status_rem": row.scm_status_rem} for row in status_remarks],
+        "status_history": status_history_data,
+        "attch": [{"name": attachment.name} for attachment in attachments],
+        "labels": labels,
+        "newData2": {
+            column.name: getattr(request, column.name)
+            for column in models.PurReqHdrNew.__table__.columns
+        },
+        "newLineData2": line_data,
+        "newattachment": [
+            {
+                column.name: getattr(attachment, column.name)
+                for column in models.Attachments.__table__.columns
+            }
+            for attachment in attachments
+        ],
+    }
+
+
+@router.patch("/purchase-requests/{pr_id}/buyer")
+def reassign_purchase_request_buyer(
+    pr_id: int,
+    reassignment: BuyerReassignmentInput,
+    current_user: models.Users = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        user_role = int(current_user.user_role)
+    except (TypeError, ValueError) as error:
+        raise HTTPException(status_code=403, detail="Unauthorized role") from error
+
+    if user_role != 2:
+        raise HTTPException(
+            status_code=403,
+            detail="Only buyers can reassign purchase requests.",
+        )
+
+    request = (
+        db.query(models.PurReqHdrNew)
+        .filter(
+            models.PurReqHdrNew.pur_req_hdr_id == pr_id,
+            models.PurReqHdrNew.df == 0,
+        )
+        .first()
+    )
+    if not request:
+        raise HTTPException(status_code=404, detail="Purchase request not found")
+    if request.pr_buyer != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Only the currently assigned buyer can reassign this request.",
+        )
+
+    buyer = (
+        db.query(models.Users)
+        .filter(
+            models.Users.id == reassignment.buyer_id,
+            models.Users.user_role == "2",
+            or_(models.Users.df == 0, models.Users.df.is_(None)),
+        )
+        .first()
+    )
+    if not buyer:
+        raise HTTPException(status_code=422, detail="Select an active buyer.")
+
+    request.pr_buyer = buyer.id
+    request.updated_by = current_user.id
+    db.commit()
+
+    return {
+        "status": True,
+        "message": "Purchase request buyer updated.",
+        "data": {
+            "buyer_id": buyer.id,
+            "buyer_name": _full_name(buyer.fname, buyer.lname).title(),
+        },
+    }
+
+
+@router.patch("/purchase-requests/{pr_id}/status")
+def update_purchase_request_status(
+    pr_id: int,
+    status_action: PurchaseRequestStatusAction,
+    current_user: models.Users = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        user_role = int(current_user.user_role)
+    except (TypeError, ValueError) as error:
+        raise HTTPException(status_code=403, detail="Unauthorized role") from error
+
+    request = (
+        db.query(models.PurReqHdrNew)
+        .filter(
+            models.PurReqHdrNew.pur_req_hdr_id == pr_id,
+            models.PurReqHdrNew.df == 0,
+        )
+        .with_for_update()
+        .first()
+    )
+    if not request:
+        raise HTTPException(status_code=404, detail="Purchase request not found")
+
+    action = status_action.action
+    remarks = (status_action.remarks or "").strip() or None
+    old_approval_status = request.approval_status_id
+    old_pr_status = request.pr_status_id
+    new_approval_status = old_approval_status
+    new_pr_status = old_pr_status
+    approval_remarks = None
+    buyer_remarks = None
+
+    if action == "submit":
+        if user_role != 0 or request.id != current_user.id:
+            raise HTTPException(status_code=403, detail="Only the requester can submit this PR.")
+        if old_approval_status != 1 or old_pr_status != 1:
+            raise HTTPException(status_code=409, detail="This PR is not awaiting requester submission.")
+
+        has_lines = (
+            db.query(models.PurReqLine.pur_req_line_id)
+            .filter(
+                models.PurReqLine.pur_req_hdr_id == pr_id,
+                models.PurReqLine.df == 0,
+            )
+            .first()
+        )
+        try:
+            total = Decimal(str(request.pr_total or "0"))
+        except (InvalidOperation, ValueError) as error:
+            raise HTTPException(status_code=422, detail="The PR total is invalid.") from error
+        if not has_lines or not total.is_finite() or total <= 0:
+            raise HTTPException(
+                status_code=422,
+                detail="Add at least one line item and a non-zero PR total before submitting.",
+            )
+        new_approval_status = 2
+        action_description = "Requester submitted PR for approval."
+    elif action in {"approve", "reject"}:
+        if user_role != 1 or request.pr_approver_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Only the assigned approver can decide this PR.")
+        if old_approval_status != 2 or old_pr_status != 1:
+            raise HTTPException(status_code=409, detail="This PR is not pending approver action.")
+
+        if action == "approve":
+            new_approval_status = 3
+            approval_remarks = remarks
+            action_description = "Approver approved PR."
+        else:
+            new_approval_status = 4
+            new_pr_status = 2
+            approval_remarks = remarks
+            action_description = "Approver rejected PR."
+    elif action in {"accept", "update"}:
+        if user_role != 2 or request.pr_buyer != current_user.id:
+            raise HTTPException(status_code=403, detail="Only the assigned buyer can update this PR.")
+        if old_approval_status != 3:
+            raise HTTPException(status_code=409, detail="This PR has not been approved for buyer action.")
+        if len(remarks or "") > 200:
+            raise HTTPException(status_code=422, detail="Buyer remarks cannot exceed 200 characters.")
+
+        if action == "accept":
+            if old_pr_status != 1:
+                raise HTTPException(status_code=409, detail="This PR has already been accepted by a buyer.")
+            new_pr_status = 3
+            action_description = "Buyer accepted PR."
+        else:
+            if old_pr_status not in {3, 4, 5, 6}:
+                raise HTTPException(status_code=409, detail="This PR cannot be updated to another buyer status.")
+            if status_action.pr_status_id not in {3, 4, 5, 6, 7}:
+                raise HTTPException(status_code=422, detail="Select a valid buyer PR status.")
+            new_pr_status = status_action.pr_status_id
+            action_description = "Buyer updated PR status."
+        buyer_remarks = remarks
+    else:
+        raise HTTPException(status_code=422, detail="Select a valid PR status action.")
+
+    active_status_rows = (
+        db.query(models.ApprovalStat)
+        .filter(
+            models.ApprovalStat.pur_req_hdr_id == pr_id,
+            models.ApprovalStat.flag == 0,
+        )
+        .with_for_update()
+        .all()
+    )
+    if len(active_status_rows) != 1:
+        raise HTTPException(
+            status_code=409,
+            detail="The PR must have exactly one active status history record.",
+        )
+
+    now = datetime.now()
+    active_status = active_status_rows[0]
+    active_status.flag = 1
+    db.add(
+        models.LogTracePr(
+            table_name="approval_stat",
+            main_id=active_status.stat_id,
+            col_name="flag",
+            old_val="0",
+            new_val="1",
+            action=action_description,
+            updated_at=now.date(),
+            updated_at_time=now.time().replace(microsecond=0),
+            updated_by=current_user.id,
+        )
+    )
+    db.add(
+        models.ApprovalStat(
+            pur_req_hdr_id=pr_id,
+            prno=request.prno,
+            id=request.id,
+            modifier_id=request.pr_approver_id,
+            old_approval_status_id=old_approval_status,
+            old_pr_status_id=old_pr_status,
+            approval_status_id=new_approval_status,
+            pr_status_id=new_pr_status,
+            flag=0,
+            pr_df=0,
+            appr_status_rem=approval_remarks,
+            scm_status_rem=buyer_remarks,
+            created_at=now.date(),
+            created_by=current_user.id,
+        )
+    )
+
+    request.approval_status_id = new_approval_status
+    request.pr_status_id = new_pr_status
+    request.updated_at = now
+    request.updated_by = current_user.id
+    if action in {"approve", "accept", "update"}:
+        request.approve_date = now.date()
+        request.approve_by = current_user.id
+    else:
+        request.approve_date = None
+        request.approve_by = None
+
+    db.commit()
+    return {
+        "status": True,
+        "message": action_description,
+        "data": {
+            "approval_status_id": new_approval_status,
+            "pr_status_id": new_pr_status,
+        },
+    }
+
+
+@router.patch("/purchase-requests/{pr_id}/po-details")
+def update_purchase_request_po_details(
+    pr_id: int,
+    update: PurchaseRequestPoDetailsUpdate,
+    current_user: models.Users = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        user_role = int(current_user.user_role)
+    except (TypeError, ValueError) as error:
+        raise HTTPException(status_code=403, detail="Unauthorized role") from error
+
+    if user_role != 2:
+        raise HTTPException(
+            status_code=403,
+            detail="Only buyers can update PO details.",
+        )
+
+    request = (
+        db.query(models.PurReqHdrNew)
+        .filter(
+            models.PurReqHdrNew.pur_req_hdr_id == pr_id,
+            models.PurReqHdrNew.df == 0,
+        )
+        .with_for_update()
+        .first()
+    )
+    if not request:
+        raise HTTPException(status_code=404, detail="Purchase request not found")
+    if request.pr_buyer != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Only the assigned buyer can update these PO details.",
+        )
+    if request.approval_status_id != 3 or request.pr_status_id == 7:
+        raise HTTPException(
+            status_code=409,
+            detail="PO details cannot be updated for this PR status.",
+        )
+
+    line_ids = [line.line_id for line in update.lines]
+    if len(line_ids) != len(set(line_ids)):
+        raise HTTPException(status_code=422, detail="Duplicate line items were submitted.")
+
+    lines_by_id = {
+        line.pur_req_line_id: line
+        for line in (
+            db.query(models.PurReqLine)
+            .filter(
+                models.PurReqLine.pur_req_hdr_id == pr_id,
+                models.PurReqLine.df == 0,
+                models.PurReqLine.pur_req_line_id.in_(line_ids),
+            )
+            .with_for_update()
+            .all()
+        )
+    }
+    if len(lines_by_id) != len(line_ids):
+        raise HTTPException(
+            status_code=422,
+            detail="One or more submitted line items do not belong to this PR.",
+        )
+
+    allowed_actions = {
+        "PO Released",
+        "Material/Service Recieved and Closed",
+    }
+    status_labels = {"PR Closed": "Open", "PO Closed": "Close"}
+    allowed_statuses = {"Open", "Close"}
+    for submitted_line in update.lines:
+        po_no = (submitted_line.po_no or "").strip() or None
+        po_status = status_labels.get(
+            submitted_line.po_status or "",
+            submitted_line.po_status,
+        )
+        if submitted_line.po_action and submitted_line.po_action not in allowed_actions:
+            raise HTTPException(status_code=422, detail="Select a valid PO action.")
+        if po_status not in allowed_statuses | {None, ""}:
+            raise HTTPException(status_code=422, detail="Select a valid PO status.")
+        if bool(po_no) != bool(submitted_line.po_exp_date):
+            raise HTTPException(
+                status_code=422,
+                detail="PO Number and Material Delivery Date must both be provided or both be empty.",
+            )
+
+    now = datetime.now()
+    updated_lines = 0
+    for submitted_line in update.lines:
+        line = lines_by_id[submitted_line.line_id]
+        new_values = {
+            "po_no": (submitted_line.po_no or "").strip() or None,
+            "po_creation_date": submitted_line.po_creation_date,
+            "po_rls_date": submitted_line.po_rls_date,
+            "po_exp_date": submitted_line.po_exp_date,
+            "po_action": "PO Closed",
+            "po_status": "Material/Service Recieved and Closed",
+        }
+        changed = False
+        for field, new_value in new_values.items():
+            old_value = getattr(line, field)
+            if old_value == new_value:
+                continue
+            setattr(line, field, new_value)
+            changed = True
+            db.add(
+                models.LogTracePr(
+                    table_name="pur_req_line",
+                    main_id=line.pur_req_line_id,
+                    col_name=field,
+                    old_val=str(old_value) if old_value is not None else "",
+                    new_val=str(new_value) if new_value is not None else "",
+                    action="Update PO details",
+                    updated_at=now.date(),
+                    updated_at_time=now.time().replace(microsecond=0),
+                    updated_by=current_user.id,
+                )
+            )
+        if changed:
+            line.updated_at = now.date()
+            line.updated_by = current_user.id
+            updated_lines += 1
+
+    if updated_lines:
+        request.updated_at = now
+        request.updated_by = current_user.id
+        db.commit()
+        message = "PO details updated successfully."
+    else:
+        db.rollback()
+        message = "No PO details were changed."
+
+    return {
+        "status": True,
+        "message": message,
+        "data": {"updated_lines": updated_lines},
+    }

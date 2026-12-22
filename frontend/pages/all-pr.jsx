@@ -122,6 +122,7 @@ export default function AllPRs() {
         if (active) {
           setRows(mapped);
           setTotalRows(response.data.recordsFiltered);
+          console.log("ALL PR DATA:125", response.data);
         }
       } catch (requestError) {
         if (active) {

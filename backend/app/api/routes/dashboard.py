@@ -339,3 +339,44 @@ def get_latest_pr(
         "message": "latest 10 records",
         "data": data
     }
+
+# ==========================================
+# 7. GROUP FIELD GRAPH
+# ==========================================
+@router.get("/dashboard/group-field")
+def get_group_field(
+    startdate: str,
+    enddate: str,
+    current_user: models.Users = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    start, end = get_dates(startdate, enddate)
+
+    query = db.query(
+        models.GroupField.descptn.label("label"),
+        func.count(models.PurReqHdrNew.pur_req_hdr_id).label("total")
+    ).outerjoin(
+        models.GroupField,
+        models.GroupField.group_field_id == models.PurReqHdrNew.group_field_id
+    ).filter(
+        models.PurReqHdrNew.df == 0,
+        models.PurReqHdrNew.pr_date.between(start, end)
+    )
+
+    if current_user.department_head != 1:
+        query = query.filter(models.PurReqHdrNew.pr_buyer == current_user.id)
+
+    results = query.group_by(
+        models.GroupField.descptn
+    ).order_by(
+        func.count(models.PurReqHdrNew.pur_req_hdr_id).desc()
+    ).all()
+
+    labels = [result.label or "Others" for result in results]
+    counts = [result.total for result in results]
+
+    return {
+        "status": True,
+        "message": "Group fields data",
+        "data": {"labels": labels, "counts": counts}
+    }

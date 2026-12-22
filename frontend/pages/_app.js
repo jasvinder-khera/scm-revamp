@@ -9,6 +9,7 @@ import { useRouter } from "next/router";
 import Layout from "../components/Layout";
 import { initializeAuth, isAuthenticated } from "../lib/auth";
 import ToastProvider from "../components/Toastprovider";
+import { zillaSlab, ibmPlexSans, ibmPlexMono } from "../lib/fonts";
 
 // Routes that exist in the app (excluding auth pages)
 const KNOWN_ROUTES = [
@@ -17,6 +18,8 @@ const KNOWN_ROUTES = [
   "/all-pr",
   "/all-pr-line-items",
   "/deleted-pr",
+  "/pr-details/[id]",
+  "/pr-details/[id]/edit",
   "/raise-pr",
   "/user/user-list"
 ];
@@ -47,13 +50,8 @@ export default function App({ Component, pageProps }) {
   }, [pathname, isAuthPage, isKnownRoute, router]);
 
   return (
-    <>
+    <div className={`${zillaSlab.variable} ${ibmPlexSans.variable} ${ibmPlexMono.variable}`}>
      <ToastProvider>
-      <Head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        <link href="https://fonts.googleapis.com/css2?family=Zilla+Slab:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet" />
-      </Head>
       {isAuthPage ? (
         <Component {...pageProps} />
       ) : (
@@ -62,6 +60,6 @@ export default function App({ Component, pageProps }) {
         </Layout>
       )}
       </ToastProvider>
-    </>
+    </div>
   );
 }

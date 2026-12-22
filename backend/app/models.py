@@ -929,50 +929,6 @@ class PrLineDeletions(Base):
     approve_at = mapped_column(TIMESTAMP)
 
 
-class PurReqHdr(Base):
-    __tablename__ = 'pur_req_hdr'
-    __table_args__ = (
-        Index('cm_segment_id', 'cm_segment_id'),
-        Index('func_descrip', 'functn'),
-        Index('group_field', 'group_field'),
-        Index('id', 'id')
-    )
-
-    pur_req_hdr_id = mapped_column(Integer, primary_key=True)
-    company_type = mapped_column(String(100), nullable=False)
-    id = mapped_column(Integer)
-    prno = mapped_column(String(50))
-    pr_date = mapped_column(Date)
-    cm_segment_id = mapped_column(Integer)
-    group_field = mapped_column(Integer)
-    functn = mapped_column(Integer)
-    hin_use = mapped_column(String(10))
-    hin_use_clarify = mapped_column(Text)
-    resale = mapped_column(String(3))
-    resale_cus_name = mapped_column(String(50))
-    po_num = mapped_column(String(100))
-    back_char = mapped_column(String(10))
-    deliv_adrc = mapped_column(String(20))
-    othr_adrc = mapped_column(String(100))
-    pr_total = mapped_column(String(100))
-    attch_doc = mapped_column(String(255))
-    pr_rem = mapped_column(Text)
-    pr_subject = mapped_column(Text)
-    pr_priority = mapped_column(Integer)
-    pr_purpose = mapped_column(String(255))
-    project_no = mapped_column(String(200))
-    pr_approver_id = mapped_column(Integer)
-    pr_buyer = mapped_column(String(30))
-    cc2 = mapped_column(String(30))
-    extra_col = mapped_column(Integer, server_default=text("'9999'"))
-    obj_id = mapped_column(String(24))
-    created_at = mapped_column(TIMESTAMP)
-    created_by = mapped_column(Integer)
-    updated_at = mapped_column(TIMESTAMP)
-    updated_by = mapped_column(Integer)
-    df = mapped_column(Integer)
-
-
 class PurReqHdrNew(Base):
     __tablename__ = 'pur_req_hdr_new'
     __table_args__ = (

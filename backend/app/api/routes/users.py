@@ -158,6 +158,41 @@ def user_list(
     ]
 
     return {"data": data}
+
+
+@router.get("/buyers")
+def get_buyers(
+    current_user: models.Users = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        user_role = int(current_user.user_role)
+    except (TypeError, ValueError) as error:
+        raise HTTPException(status_code=403, detail="Unauthorized role") from error
+
+    if user_role != 2:
+        raise HTTPException(status_code=403, detail="Only buyers can reassign purchase requests.")
+
+    buyers = (
+        db.query(models.Users)
+        .filter(
+            models.Users.user_role == "2",
+            or_(models.Users.df == 0, models.Users.df.is_(None)),
+        )
+        .order_by(models.Users.fname, models.Users.lname)
+        .all()
+    )
+    return {
+        "data": [
+            {
+                "id": buyer.id,
+                "name": " ".join(
+                    name for name in (buyer.fname, buyer.lname) if name
+                ),
+            }
+            for buyer in buyers
+        ]
+    }
         
 
 @router.get("/me")

@@ -42,6 +42,14 @@ export class ApiClient {
     });
   }
 
+  patch(endpoint, body, options = {}) {
+    return this.request(endpoint, {
+      ...options,
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+  }
+
   postForm(endpoint, body, options = {}) {
     return this.request(endpoint, {
       ...options,
@@ -213,6 +221,43 @@ export function submitPurchaseRequest(request, attachment) {
   return apiClient.postForm("/api/purchase-requests", formData, {
     headers: getAuthorizationHeaders(),
   });
+}
+
+export function getParticularPurchaseRequest(id) {
+  return apiClient.get(
+    `/api/purchase-requests/${encodeURIComponent(id)}/details`,
+    { headers: getAuthorizationHeaders() },
+  );
+}
+
+export function getBuyerOptions() {
+  return apiClient.get("/api/buyers", {
+    headers: getAuthorizationHeaders(),
+  });
+}
+
+export function updatePurchaseRequestBuyer(id, buyerId) {
+  return apiClient.patch(
+    `/api/purchase-requests/${encodeURIComponent(id)}/buyer`,
+    { buyer_id: buyerId },
+    { headers: getAuthorizationHeaders() },
+  );
+}
+
+export function updatePurchaseRequestStatus(id, statusAction) {
+  return apiClient.patch(
+    `/api/purchase-requests/${encodeURIComponent(id)}/status`,
+    statusAction,
+    { headers: getAuthorizationHeaders() },
+  );
+}
+
+export function updatePurchaseRequestPoDetails(id, lines) {
+  return apiClient.patch(
+    `/api/purchase-requests/${encodeURIComponent(id)}/po-details`,
+    { lines },
+    { headers: getAuthorizationHeaders() },
+  );
 }
 
 export function getDashboardStats(startDate, endDate) {
